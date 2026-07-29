@@ -251,14 +251,16 @@ def student_dashboard(request):
 
     return render(request, 'student_dashboard.html', context)
 
-MQTT_BROKER = "localhost"
+MQTT_BROKER = "localhost"  # or some IP
 MQTT_PORT = 1883
+client = mqtt.Client()
 MQTT_TOPIC_RECOGNIZED = "face/recognized"
 MQTT_TOPIC_UPDATE = "face/update"
 
-# MQTT client setup
-client = mqtt.Client()
-client.connect(MQTT_BROKER, MQTT_PORT, 60)
+try:
+    client.connect(MQTT_BROKER, MQTT_PORT, 60)
+except Exception as e:
+    print(f"MQTT connection failed (non-fatal): {e}")
 
 # Callback for when a message is received
 def on_message(client, userdata, msg):
@@ -708,6 +710,3 @@ def camera_config_delete(request, pk):
         config.delete()
         # Redirect to the list of camera configurations after deletion
         return redirect('camera_config_list')
-
-    # Render the delete confirmation template with the configuration data
-    return render(request, 'camera_config_delete.html', {'config': config})
