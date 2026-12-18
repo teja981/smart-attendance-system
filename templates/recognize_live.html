@@ -1,0 +1,81 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Face Recognition</title>
+  <style>
+    body { font-family: Poppins, sans-serif; text-align: center; }
+    .wrap { position: relative; display: inline-block; max-width: 100%; }
+    video, canvas { width: 640px; max-width: 100%; border-radius: 8px; }
+    canvas { position: absolute; left: 0; top: 0; }
+    #log { margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h2>Live Attendance</h2>
+  <button id="start">Start Camera</button>
+  <a href="/">Back to Home</a>
+  <div class="wrap">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="overlay" width="640" height="480"></canvas>
+  </div>
+  <div id="log"></div>
+  <canvas id="snap" width="640" height="480" style="display:none"></canvas>
+
+<script>
+const video = document.getElementById("cam");
+const overlay = document.getElementById("overlay");
+const octx = overlay.getContext("2d");
+const snap = document.getElementById("snap");
+const log = document.getElementById("log");
+let busy = false, audioCtx;
+
+function beep() {
+  const o = audioCtx.createOscillator();
+  o.frequency.value = 880;
+  o.connect(audioCtx.destination);
+  o.start(); o.stop(audioCtx.currentTime + 0.15);
+}
+
+document.getElementById("start").onclick = async () => {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  try {
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: true });
+    setInterval(sendFrame, 800);
+  } catch (e) {
+    log.textContent = "Camera error: " + e.message;
+  }
+};
+
+async function sendFrame() {
+  if (busy || !video.videoWidth) return;
+  busy = true;
+  try {
+    snap.getContext("2d").drawImage(video, 0, 0, 640, 480);
+    const res = await fetch("{% url 'recognize_frame' %}", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": "{{ csrf_token }}" },
+      body: JSON.stringify({ image: snap.toDataURL("image/jpeg", 0.7) }),
+    });
+    const data = await res.json();
+    if (data.error) { log.textContent = data.error; return; }
+
+    octx.clearRect(0, 0, 640, 480);
+    octx.lineWidth = 2; octx.strokeStyle = "#0f0"; octx.fillStyle = "#0f0";
+    octx.font = "18px sans-serif";
+    data.faces.forEach(f => {
+      const [x1, y1, x2, y2] = f.box;
+      octx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      octx.fillText(f.name, x1, y1 - 8);
+    });
+    data.events.forEach(ev => {
+      log.insertAdjacentHTML("afterbegin", `<div>${ev}</div>`);
+      beep();
+    });
+  } catch (e) {
+    log.textContent = "Request failed: " + e.message;
+  } finally { busy = false; }
+}
+</script>
+</body>
+</html>

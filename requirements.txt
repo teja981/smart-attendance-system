@@ -20,7 +20,6 @@ packaging==26.2
 paho-mqtt==2.1.0
 pillow==10.2.0
 psycopg2-binary==2.9.12
-pygame==2.6.0
 pyngrok==8.1.2
 PyYAML==6.0.3
 requests==2.32.3

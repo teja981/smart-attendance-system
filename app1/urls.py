@@ -10,6 +10,7 @@ def mqtt_receive(request):
     return JsonResponse({"message": "MQTT message received successfully!"})
 
 urlpatterns = [
+    path("recognize_frame/", views.recognize_frame, name="recognize_frame"),
     path('', views.landing_page, name='landing_page'),  # Landing page (home1.html)
     path('login/', views.login_view, name='admin_login'),
     path('logout/', views.user_logout, name='logout'),

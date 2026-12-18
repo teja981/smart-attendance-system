@@ -1,3 +1,6 @@
+import json, time
+from django.http import JsonResponse
+from django.views.decorators.http import require_POST
 import os
 import cv2
 import numpy as np
@@ -378,129 +381,84 @@ def selfie_success(request):
     return render(request, 'selfie_success.html')
 
 # This views for capturing student faces and recognize
+_known_cache = {"data": None, "count": -1, "time": 0}
+
+def _get_known_faces():
+    count = Student.objects.count()
+    now = time.time()
+    if (_known_cache["data"] is None
+            or _known_cache["count"] != count
+            or now - _known_cache["time"] > 60):
+        _known_cache["data"] = encode_uploaded_images()
+        _known_cache["count"] = count
+        _known_cache["time"] = now
+    return _known_cache["data"]
+
+
 def capture_and_recognize(request):
-    stop_events = []
-    camera_threads = []
-    camera_windows = []
-    error_messages = []
+    return render(request, 'recognize_live.html')
 
-    def process_frame(cam_config, stop_event):
-        cap = None
-        window_created = False
-        window_name = f'Face Recognition - {cam_config.name}'
-        try:
-            if cam_config.camera_source.isdigit():
-                cap = cv2.VideoCapture(int(cam_config.camera_source))
-            else:
-                cap = cv2.VideoCapture(cam_config.camera_source)
 
-            if not cap.isOpened():
-                raise Exception(f"Unable to access camera {cam_config.name}.")
-
-            threshold = cam_config.threshold
-            pygame.mixer.init()
-            success_sound = pygame.mixer.Sound('app1/suc.wav')
-
-            camera_windows.append(window_name)
-
-            while not stop_event.is_set():
-                ret, frame = cap.read()
-                if not ret:
-                    print(f"Failed to capture frame for camera: {cam_config.name}")
-                    break
-
-                # Improve brightness for low-light situations
-                frame = cv2.convertScaleAbs(frame, alpha=1.5, beta=30)
-                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
-                # Get bounding boxes
-                boxes, _ = mtcnn.detect(frame_rgb)
-
-                if boxes is not None:
-                    test_face_encodings = detect_and_encode(frame_rgb)
-                    known_face_encodings, known_face_names = encode_uploaded_images()
-
-                    if known_face_encodings and test_face_encodings:
-                        names = recognize_faces(
-                            np.array(known_face_encodings),
-                            known_face_names,
-                            test_face_encodings,
-                            threshold
-                        )
-
-                        for name, box in zip(names, boxes):
-                            if box is not None:
-                                x1, y1, x2, y2 = map(int, box)
-                                cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                                cv2.putText(frame, name, (x1, y1 - 10),
-                                            cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2, cv2.LINE_AA)
-
-                                if name != 'Not Recognized':
-                                    students = Student.objects.filter(name=name)
-                                    if students.exists():
-                                        student = students.first()
-                                        attendance, created = Attendance.objects.get_or_create(
-                                            student=student, date=datetime.now().date())
-
-                                        if created:
-                                            attendance.mark_checked_in()
-                                            success_sound.play()
-                                            client.publish(MQTT_TOPIC_RECOGNIZED, f"{name} checked in")
-                                        else:
-                                            if attendance.check_in_time and not attendance.check_out_time:
-                                                if timezone.now() >= attendance.check_in_time + timedelta(seconds=60):
-                                                    attendance.mark_checked_out()
-                                                    success_sound.play()
-                                                    client.publish(MQTT_TOPIC_RECOGNIZED, f"{name} checked out")
-
-                if not window_created:
-                    cv2.namedWindow(window_name)
-                    window_created = True
-
-                cv2.imshow(window_name, frame)
-                if cv2.waitKey(1) & 0xFF == ord('q'):
-                    stop_event.set()
-                    break
-
-        except Exception as e:
-            print(f"Error in thread for {cam_config.name}: {e}")
-            error_messages.append(str(e))
-        finally:
-            if cap is not None:
-                cap.release()
-            if window_created:
-                cv2.destroyWindow(window_name)
-
+@require_POST
+def recognize_frame(request):
     try:
-        cam_configs = CameraConfiguration.objects.all()
-        if not cam_configs.exists():
-            raise Exception("No camera configurations found.")
+        payload = json.loads(request.body)
+        encoded = payload["image"].split(",", 1)[1]
+        frame = cv2.imdecode(
+            np.frombuffer(base64.b64decode(encoded), np.uint8), cv2.IMREAD_COLOR
+        )
+        if frame is None:
+            return JsonResponse({"error": "Invalid image"}, status=400)
 
-        for cam_config in cam_configs:
-            stop_event = threading.Event()
-            stop_events.append(stop_event)
+        cam_config = CameraConfiguration.objects.first()
+        threshold = cam_config.threshold if cam_config else 0.6
 
-            camera_thread = threading.Thread(target=process_frame, args=(cam_config, stop_event))
-            camera_threads.append(camera_thread)
-            camera_thread.start()
+        frame = cv2.convertScaleAbs(frame, alpha=1.5, beta=30)
+        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
-        while any(thread.is_alive() for thread in camera_threads):
-            time.sleep(1)
+        faces, events = [], []
+        boxes, _ = mtcnn.detect(frame_rgb)
 
+        if boxes is not None:
+            test_encodings = detect_and_encode(frame_rgb)
+            known_encodings, known_names = _get_known_faces()
+
+            if known_encodings and test_encodings:
+                names = recognize_faces(
+                    np.array(known_encodings), known_names, test_encodings, threshold
+                )
+                for name, box in zip(names, boxes):
+                    if box is None:
+                        continue
+                    x1, y1, x2, y2 = map(int, box)
+                    faces.append({"name": name, "box": [x1, y1, x2, y2]})
+
+                    if name == 'Not Recognized':
+                        continue
+                    student = Student.objects.filter(name=name).first()
+                    if not student:
+                        continue
+
+                    attendance, created = Attendance.objects.get_or_create(
+                        student=student, date=datetime.now().date())
+                    action = None
+                    if created:
+                        attendance.mark_checked_in()
+                        action = "checked in"
+                    elif attendance.check_in_time and not attendance.check_out_time:
+                        if timezone.now() >= attendance.check_in_time + timedelta(seconds=60):
+                            attendance.mark_checked_out()
+                            action = "checked out"
+                    if action:
+                        events.append(f"{name} {action}")
+                        try:
+                            client.publish(MQTT_TOPIC_RECOGNIZED, f"{name} {action}")
+                        except Exception as e:
+                            print("MQTT publish failed:", e)
+
+        return JsonResponse({"faces": faces, "events": events})
     except Exception as e:
-        error_messages.append(str(e))
-    finally:
-        for stop_event in stop_events:
-            stop_event.set()
-        for window in camera_windows:
-            if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) >= 1:
-                cv2.destroyWindow(window)
-
-    if error_messages:
-        full_error_message = "\n".join(error_messages)
-        return render(request, 'error.html', {'error_message': full_error_message})
-
-    return redirect('student_attendance_list')
+        return JsonResponse({"error": str(e)}, status=500)
 
 # this is for showing Attendance list
 def student_attendance_list(request):
