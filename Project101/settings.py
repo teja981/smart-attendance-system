@@ -16,6 +16,12 @@ DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
 ALLOWED_HOSTS = ['.onrender.com', 'localhost', '127.0.0.1']
 
+# Needed for login/register forms (POST) on Render's HTTPS domain
+CSRF_TRUSTED_ORIGINS = ['https://*.onrender.com']
+
+# Render terminates HTTPS at its proxy
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 # Application definition
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -96,6 +102,9 @@ STATICFILES_DIRS = [os.path.join(BASE_DIR, 'Project101', 'static')]
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
 
 STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },
@@ -111,6 +120,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # Authentication redirects
 LOGIN_URL = 'login'
 LOGIN_REDIRECT_URL = '/dashboard/'  # Redirect after login
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
